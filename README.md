@@ -18,6 +18,21 @@ S is a space-themed AI chat app that runs entirely in your browser. There is not
 
 ## ✨ Features
 
+### 🎯 New in V3: study tools, offline app, login + sync
+
+- **🎯 Study tools** (☰ → 🎯 Study tools): from a Library note, a chat, a PDF/Word/photo or pasted text, S makes
+  - **🃏 Flashcards** with spaced repetition: tap to flip, then ❌ Bhool gaya / 🤔 Thoda yaad / ✅ Yaad tha. S shows each card again on the right day (1, 2, 4, 7, 15, 30 days…). Every answer also has a 🃏 button.
+  - **❓ Quiz** (MCQ): instant right/wrong with a short reason, score saved, "Galat wale dobara", and flashcards from your mistakes.
+  - **📅 Revision plan:** give the exam date and minutes per day, get a day-by-day plan with tick boxes and "👉 Aaj".
+  - **🔥 Streak:** every day you chat, revise, quiz or tick a task counts. Last 14 days shown.
+- **📲 Install as an app + offline:** "Install S" in the menu (iPhone: Share → Add to Home Screen). Once opened, S opens even with no internet: old chats, Library and Study tools work offline; new questions wait for the internet.
+- **☁️ Login + cloud sync (optional):** email + password, then chats, Library, Study tools and memory sync between phone and laptop. Without login S works exactly as before. Keys never sync. Setup: [docs/CLOUD-SYNC.md](docs/CLOUD-SYNC.md).
+- **🩺 S check** (⚙ Settings → 🩺 Check): one tap tests this phone/browser for real: storage, offline mode, mic, your key, a real AI answer, flashcards, web search and sync. "📋 Report copy karo" for help.
+- **Own server, ready to deploy:** `backend/wrangler.toml` + a one-click GitHub Actions button. Steps: [docs/DEPLOY-WORKER.md](docs/DEPLOY-WORKER.md).
+- Full report: [docs/V3-REPORT.md](docs/V3-REPORT.md).
+
+<img src="screenshots/study-tools.png" alt="Study tools with streak" width="240" /> <img src="screenshots/flashcards.png" alt="Flashcard review" width="240" /> <img src="screenshots/quiz.png" alt="Quiz" width="240" />
+
 ### 🔗 New in V2.1: real sources, safer and more reliable
 
 - **Every fact with a real source:** S searches first and cites only links that came back from its own search, never links the AI makes up. Under each answer a **source check** shows how many real sources there are, flags wrong `[n]` numbers and links the AI typed itself, and warns "⚠ source nahi mila" when there is none. **🔍 Links check karo** opens each page and checks that it really talks about the same thing.
@@ -126,12 +141,12 @@ S explains every answer in simple words, one small step at a time: what the ques
 | 5 | Premium UI + mobile optimisation | ✅ Done: subject themes, navy + blue design, Android and iPhone polish |
 | V2 | Full upgrade: 8 modes, graphs, voice chat, Library, personalization | ✅ Done (see "New in V2") |
 | V2.1 | Real sources + source check, reliability, folders, memory privacy, safe backups, file checks | ✅ Done ([report](docs/V2.1-REPORT.md)) |
-| 6 | Backend + authentication + deployment | 🔜 Next. Today S has no server on purpose, so nobody can see your data. A login and cloud sync need a backend account (for example Firebase or Supabase, both have free plans) owned by the project. Deployment is already done with GitHub Pages. |
+| V3 | Study tools (flashcards, quiz, revision plan, streak), installable offline app, optional login + cloud sync, 🩺 S check, Worker deploy kit | ✅ Built and tested with mocks ([report](docs/V3-REPORT.md)). Sync and the Worker go live once the project's Supabase / Cloudflare accounts are set up. |
 
 ## 🚀 How to use
 
 1. Open **[17shivanshusharma.github.io/Project-S](https://17shivanshusharma.github.io/Project-S/)**, or download `index.html` (you can rename it to `S.html`).
-2. Works in Chrome, Edge, Safari and Firefox. On Android use Chrome; on iPhone use Safari. Tip: "Add to Home Screen" makes it open like an app.
+2. Works in Chrome, Edge, Safari and Firefox. On Android use Chrome; on iPhone use Safari. Tap **📲 Install S** in the menu (iPhone: Share → Add to Home Screen) to use it like an app, also offline.
 3. Get a free Gemini API key:
    - Go to [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
    - Sign in with Google and tap **Create API key**
@@ -164,6 +179,7 @@ S shows this same guide on the first screen. You can open it again anytime from 
 ## 🔒 Privacy
 
 - **We don't store any data.** S has no server. Your chats and your key are saved only in your own browser.
+- **Only if you log in** (optional ☁️ Sync): chats, Library, Study tools and memory are also saved in the project's Supabase database, readable only by your account. Keys and settings never leave your device. Logout any time; your chats stay on the device.
 - When you ask something, your message goes straight to the AI you picked (Google Gemini by default) so it can answer. On the free Gemini tier, Google may use messages to improve its services, so don't send very personal information.
 - To delete your chats: ☰ → ⚙ Settings → **Delete all chats**.
 
@@ -175,12 +191,12 @@ S shows this same guide on the first screen. You can open it again anytime from 
   - Never share your key and **never commit it to GitHub**.
   - In Google AI Studio / Google Cloud, restrict the key to the "Generative Language API" only.
   - If a key leaks, delete it and create a new one. In S use ⚙ Settings → 🗑 Remove key.
-- The page has a Content Security Policy, so it can only talk to the AI providers, the maths engine download (jsDelivr), Wikipedia, the page reader (r.jina.ai) and your own `*.workers.dev` server.
+- The page has a Content Security Policy, so it can only talk to the AI providers, the maths engine download (jsDelivr), Wikipedia, the page reader (r.jina.ai), your own `*.workers.dev` server and Supabase (`*.supabase.co`, only for optional sync).
 - Backups never contain your keys (if a key was pasted into a chat, the backup replaces it with "[API key removed]").
 - **🔑 Keys is device pe yaad rakho** can be turned off: then the key lasts only until the tab is closed. Use this on shared phones or computers.
 - **Own server (optional):** [`backend/worker.js`](backend/worker.js) is a small Cloudflare Worker that keeps the Gemini key as a server secret, with origin, model, size and rate limits. See [docs/BACKEND.md](docs/BACKEND.md). It is built and tested locally but not deployed for you.
 - Memory never saves phone numbers, emails, passwords, API keys, ID numbers, bank details or addresses.
-- A server that keeps one shared key safely (with rate limits and logins) is possible, but it needs a backend account. GitHub Pages can only host static files, so that is Phase 6.
+- Cloud sync uses Supabase Row Level Security: each account can only read and write its own rows ([docs/supabase.sql](docs/supabase.sql)).
 
 ## 💻 S in many programming languages
 
@@ -209,7 +225,9 @@ On an Android phone, the Python version runs in the free **Pydroid 3** app.
 ```bash
 cd source
 npm install
-npm run build      # writes out/S.html
+npm run build      # writes out/S.html and out/sw.js
+npm run release    # build + copy to ../index.html and ../sw.js (what GitHub Pages serves)
+npm test           # all browser tests (needs Playwright + Chromium) + the Worker test
 ```
 
 - `src/app.js`: chat logic, the providers (Gemini, OpenRouter, Claude), attachments, mic and storage
@@ -217,6 +235,10 @@ npm run build      # writes out/S.html
 - `src/docx.js`: reads Word (.docx) files in the browser (no library)
 - `src/graph.js`: draws SymPy graphs as SVG
 - `src/pdf.js`: makes A4 PDF files in the browser (pages drawn as images, packed into a PDF; print fallback)
+- `src/study.js`: Study tools (flashcards with spaced repetition, quiz, revision plan, streak)
+- `src/sync.js`: optional login + cloud sync with Supabase (REST, no SDK)
+- `src/sw.js`: the service worker (installable app, offline); `../manifest.webmanifest` and `../icons/` (made by `icons.cjs`)
+- `tests/`: browser tests with mocked AI and a fake Supabase
 - `src/subjects.js`: the subject detector and the colour theme for each subject
 - `src/search.js`: web search (Google Search via your Gemini key when allowed, otherwise Wikipedia + a free page reader)
 - `src/space.js`: the 3D starfield
@@ -232,6 +254,6 @@ Built with [highlight.js](https://highlightjs.org), [marked](https://github.com/
 
 ### 🇮🇳 Hinglish mein
 
-S ek AI assistant hai jo ek hi HTML file mein chalta hai. Kuch install nahi karna. File kholo, apni free Gemini key daalo ([aistudio.google.com/apikey](https://aistudio.google.com/apikey) se), aur kuch bhi poocho: maths, science, history, coding, sab kuch. Question ki photo bhejo, ya 🎤 dabake bolo. Tumhari key aur chats sirf tumhare phone mein rehti hain. Har subject ki chat ka apna rang hota hai (maths indigo, biology hara, history sunehra, coding orange), 📚 Study mode quiz aur flashcards banata hai, aur 🧠 Memory tumhari class aur exam yaad rakhti hai. Android aur iPhone dono pe smooth chalta hai.
+S ek AI assistant hai jo ek hi HTML file mein chalta hai. Kuch install nahi karna. File kholo, apni free Gemini key daalo ([aistudio.google.com/apikey](https://aistudio.google.com/apikey) se), aur kuch bhi poocho: maths, science, history, coding, sab kuch. Question ki photo bhejo, ya 🎤 dabake bolo. Tumhari key aur chats sirf tumhare phone mein rehti hain. Har subject ki chat ka apna rang hota hai (maths indigo, biology hara, history sunehra, coding orange), 📚 Study mode quiz aur flashcards banata hai, aur 🧠 Memory tumhari class aur exam yaad rakhti hai. Android aur iPhone dono pe smooth chalta hai. V3 mein: 🎯 Study tools (flashcards, quiz, revision plan, 🔥 streak), 📲 app ki tarah install + bina internet purani chats, aur ☁️ optional login jisse chats phone aur laptop dono pe milein.
 
 **Made with 💜 by Shivanshu Sharma**

@@ -4,7 +4,9 @@
   "private": true,
   "description": "Project S: a personal AI assistant in a single HTML file",
   "scripts": {
-    "build": "node build.cjs"
+    "build": "node build.cjs",
+    "release": "node build.cjs --release",
+    "test": "node tests/run-all.cjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

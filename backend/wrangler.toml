@@ -1,0 +1,15 @@
+# Cloudflare Worker config for S's optional server (keeps the Gemini key off the phone).
+# Deploy steps (Hinglish): docs/DEPLOY-WORKER.md
+name = "s-proxy"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+# Which pages may use this server. Add ",null" if you open S.html from a file on the phone.
+ALLOWED_ORIGINS = "https://17shivanshusharma.github.io"
+# Requests per minute per IP (soft limit)
+PER_MINUTE = "20"
+# Optional: MODELS = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"   MAX_BODY = "20000000"
+
+# The key is NOT here. It is a secret: npx wrangler secret put GEMINI_KEY
