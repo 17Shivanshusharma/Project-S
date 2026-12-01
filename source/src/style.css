@@ -861,3 +861,6 @@ body.temp-mode #composer { box-shadow: 0 0 0 1px rgba(253, 230, 138, 0.45); }
 .check-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 4px; font-size: 13.5px; }
 .check-list li { padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); overflow-wrap: anywhere; }
 #study.in-panel .lib-head, #study.in-panel .lib-tools, #study.in-panel .streak-card { display: none; }
+/* Header: title takes the free space so the theme/mode buttons sit on the right and their menus open inside the screen */
+.top h1 { flex: 1 1 auto; min-width: 0; }
+#subject-menu, #mode-menu { max-width: calc(100vw - 24px); }
