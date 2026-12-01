@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; worker-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src https://generativelanguage.googleapis.com https://openrouter.ai https://api.anthropic.com https://cdn.jsdelivr.net https://en.wikipedia.org https://r.jina.ai https://*.workers.dev; object-src 'none'; base-uri 'none'; frame-src 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; worker-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src https://generativelanguage.googleapis.com https://openrouter.ai https://api.anthropic.com https://cdn.jsdelivr.net https://en.wikipedia.org https://r.jina.ai https://*.workers.dev https://*.supabase.co; object-src 'none'; base-uri 'none'; frame-src 'none'" />
   <meta name="referrer" content="no-referrer" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="color-scheme" content="dark" />
@@ -17,6 +17,12 @@
   <meta property="og:url" content="https://17shivanshusharma.github.io/Project-S/" />
   <meta property="og:image" content="https://17shivanshusharma.github.io/Project-S/screenshots/home.png" />
   <meta name="twitter:card" content="summary_large_image" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Project S" />
   <link rel="canonical" href="https://17shivanshusharma.github.io/Project-S/" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='44' fill='none' stroke='%233b82f6' stroke-width='10'/><circle cx='50' cy='50' r='30' fill='black'/></svg>" />
   <style id="katex-css">/*__KATEX__*/</style>
@@ -59,6 +65,7 @@
     <nav class="side-nav" aria-label="Menu">
       <button type="button" class="nav-item active" id="nav-history">🕘 Chat history</button>
       <button type="button" class="nav-item" id="nav-library">📚 Library</button>
+      <button type="button" class="nav-item" id="nav-study">🎯 Study tools <span id="streak-side" class="streak-side"></span></button>
     </nav>
     <p class="side-label">Modes</p>
     <nav class="side-modes" aria-label="Modes">
@@ -72,7 +79,8 @@
     <select id="folder-filter" aria-label="Folder" hidden></select>
     <nav id="chat-list" aria-label="Conversations"></nav>
     <nav class="side-nav side-bottom" aria-label="More">
-      <button type="button" class="nav-item" id="open-settings">⚙ Settings</button>
+      <button type="button" class="nav-item" id="open-settings">⚙ Settings <span id="sync-side" class="streak-side"></span></button>
+      <button type="button" class="nav-item" id="install-app" hidden>📲 Install S (app)</button>
       <button type="button" class="nav-item open-about">ℹ️ About Project S</button>
     </nav>
     <div class="side-foot"><span id="model-info"></span><br /><button type="button" class="link-btn open-guide">📖 Free key guide</button> · <button type="button" class="link-btn open-privacy">🔒 Privacy</button></div>
@@ -83,6 +91,7 @@
     <header class="top">
       <button id="open-side" class="icon-btn" aria-label="Open menu">☰</button>
       <h1 id="chat-title">New chat</h1>
+      <span id="net-pill" class="net-pill" role="status" hidden>📴 Offline</span>
       <button id="chat-pdf" type="button" class="subj-btn pdf-top" title="Is chat ko download karo (PDF, Markdown, JSON)" aria-label="Download this chat" hidden>📄</button>
       <div id="export-menu" class="export-menu" hidden><p class="menu-label">Is chat ko download karo</p><button type="button" data-kind="pdf">📄 PDF</button><button type="button" data-kind="md">📝 Markdown (.md)</button><button type="button" data-kind="json">🗂 JSON</button></div>
       <div class="subj-wrap">
@@ -124,9 +133,26 @@
           <button type="button" id="lib-new-note" class="btn small-btn" hidden>＋ New note</button>
           <button type="button" id="lib-export" class="btn small-btn" hidden>⬇ Export</button>
         </div>
-        <p class="small lib-note">Library sirf isi browser mein save hoti hai (cloud sync nahi). Backup ke liye ⚙ Settings → Backup download.</p>
+        <p class="small lib-note">Library isi browser mein save hoti hai. Doosre phone pe chahiye to ⚙ Settings → ☁️ Sync se login karo, ya Backup download karo.</p>
       </div>
       <div id="lib-list"></div>
+    </section>
+
+    <section id="study" hidden aria-labelledby="study-title">
+      <div class="lib-head">
+        <h2 id="study-title">🎯 Study tools</h2>
+        <p>Apne notes, PDF ya chat se flashcards, quiz aur revision plan banao. Roz thoda padho, streak 🔥 badhao.</p>
+      </div>
+      <div id="streak-card" class="streak-card"></div>
+      <div class="lib-tools">
+        <div class="lib-tabs" role="tablist">
+          <button type="button" class="lib-tab study-tab active" data-tab="cards" role="tab">🃏 Flashcards</button>
+          <button type="button" class="lib-tab study-tab" data-tab="quiz" role="tab">❓ Quiz</button>
+          <button type="button" class="lib-tab study-tab" data-tab="plan" role="tab">📅 Revision plan</button>
+        </div>
+        <div class="lib-row"><button type="button" id="study-new" class="btn primary small-btn">＋ Naya</button></div>
+      </div>
+      <div id="study-body"></div>
     </section>
 
     <section id="messages" aria-live="polite">
@@ -191,7 +217,7 @@
       <h2><span class="logo" aria-hidden="true"></span>Settings</h2>
       <p id="set-note" class="note" hidden></p>
       <nav class="set-tabs" aria-label="Settings sections">
-        <a href="#sec-ai">🤖 AI</a><a href="#sec-look">🎨 Look</a><a href="#sec-me">👤 Personal</a><a href="#sec-voice">🔊 Voice</a><a href="#sec-mem">🧠 Memory</a><a href="#sec-privacy">🔒 Privacy</a><a href="#sec-about">ℹ️ About</a>
+        <a href="#sec-ai">🤖 AI</a><a href="#sec-look">🎨 Look</a><a href="#sec-me">👤 Personal</a><a href="#sec-voice">🔊 Voice</a><a href="#sec-mem">🧠 Memory</a><a href="#sec-sync">☁️ Sync</a><a href="#sec-privacy">🔒 Privacy</a><a href="#sec-check">🩺 Check</a><a href="#sec-about">ℹ️ About</a>
       </nav>
 
       <section id="sec-ai" class="set-sec">
@@ -311,9 +337,38 @@
       <section id="sec-mem" class="set-sec">
       <h3>🧠 Memory</h3>
       <label class="check"><input id="set-memory" type="checkbox" /> Memory on (S yaad rakhe tumhare baare mein)</label>
-      <p class="small">Memory chat history se alag hai: ye chhoti baatein hain (class, exam, pasand) jo S har chat mein yaad rakhta hai. Ye sirf isi browser mein save hoti hai, doosre phone pe sync nahi hoti. Password, phone number jaisi private cheezein S save nahi karta.</p>
+      <p class="small">Memory chat history se alag hai: ye chhoti baatein hain (class, exam, pasand) jo S har chat mein yaad rakhta hai. Ye isi browser mein save hoti hai (☁️ Sync se login karo to doosre devices pe bhi). Password, phone number jaisi private cheezein S save nahi karta.</p>
       <div id="memory-list" class="memory-list"></div>
       <div class="mem-add"><input id="mem-new" type="text" placeholder="Khud add karo, e.g. Mujhe Hinglish mein samjhao" maxlength="300" /><button type="button" id="mem-add" class="btn small-btn">＋ Add</button></div>
+      </section>
+
+      <section id="sec-sync" class="set-sec">
+      <h3>☁️ Account &amp; cloud sync (optional)</h3>
+      <p class="small">Login karoge to chats, Library, Study tools aur memory tumhare saare devices pe sync honge (phone ↔ laptop). Bina login ke S pehle jaisa hi chalta hai, sab sirf isi device pe. API keys kabhi sync nahi hoti. Badi files (1 MB se badi PDF) sirf usi device pe rehti hain.</p>
+      <div id="sync-off-note" class="small" hidden>Cloud sync abhi set nahi hai. Neeche "Sync server" mein Supabase URL aur anon key daalo (guide: docs/CLOUD-SYNC.md).</div>
+      <div id="sync-account">
+        <div id="sync-out">
+          <div class="two-col">
+            <div><label for="sync-email">Email</label><input id="sync-email" type="email" autocomplete="username" placeholder="tum@example.com" /></div>
+            <div><label for="sync-pass">Password</label><input id="sync-pass" type="password" autocomplete="current-password" placeholder="kam se kam 6 letters" /></div>
+          </div>
+          <div class="key-tools"><button type="button" id="sync-login" class="btn small-btn primary">🔐 Login</button><button type="button" id="sync-signup" class="btn small-btn">✨ Naya account</button><button type="button" id="sync-forgot" class="link-btn">Password bhool gaye?</button></div>
+        </div>
+        <div id="sync-in" hidden>
+          <p class="small">👤 <b id="sync-user"></b></p>
+          <div class="key-tools"><button type="button" id="sync-now" class="btn small-btn primary">🔄 Abhi sync karo</button><button type="button" id="sync-logout" class="btn small-btn">🚪 Logout</button></div>
+        </div>
+        <p id="sync-status" class="key-status" role="status"></p>
+      </div>
+      <details id="sync-server" class="sync-server">
+        <summary>⚙ Sync server (Supabase)</summary>
+        <label for="sync-url">Supabase project URL</label>
+        <input id="sync-url" type="url" placeholder="https://abcd1234.supabase.co" autocomplete="off" />
+        <label for="sync-anon">Anon (public) key</label>
+        <input id="sync-anon" type="text" placeholder="eyJhbGciOi…" autocomplete="off" spellcheck="false" />
+        <div class="key-tools"><button type="button" id="sync-save-server" class="btn small-btn">💾 Server save karo</button></div>
+        <p class="small">Anon key public hoti hai (secret nahi); data Row Level Security se sirf account wale ko dikhta hai. Setup: docs/CLOUD-SYNC.md.</p>
+      </details>
       </section>
 
       <section id="sec-privacy" class="set-sec">
@@ -332,9 +387,17 @@
       <button type="button" id="clear-all" class="btn danger">🗑 Delete all chats</button>
       </section>
 
+      <section id="sec-check" class="set-sec">
+      <h3>🩺 S check (sab theek chal raha hai?)</h3>
+      <p class="small">Ye isi phone/browser pe asli test chalata hai: storage, offline mode, mic, tumhari key se ek asli jawab, flashcards, web search aur cloud sync. iPhone/Safari pe bhi chalao. Report copy karke bhej sakte ho (usme key nahi hoti).</p>
+      <label class="check"><input id="check-ai" type="checkbox" checked /> AI tests bhi chalao (tumhari key se 2-3 chhoti requests)</label>
+      <div class="key-tools"><button type="button" id="run-check" class="btn small-btn primary">🩺 Check chalao</button><button type="button" id="copy-check" class="btn small-btn" hidden>📋 Report copy karo</button></div>
+      <ul id="check-list" class="check-list"></ul>
+      </section>
+
       <section id="sec-about" class="set-sec">
       <h3>ℹ️ About</h3>
-      <p class="small">Project S v2.0 · Created by Shivanshu Sharma. <button type="button" class="link-btn open-about">About Project S</button> · <button type="button" class="link-btn open-guide">📖 Free key guide</button></p>
+      <p class="small">Project S v3.0 · Created by Shivanshu Sharma. <button type="button" class="link-btn open-about">About Project S</button> · <button type="button" class="link-btn open-guide">📖 Free key guide</button></p>
       </section>
 
       <div class="dialog-actions sticky-actions">
@@ -345,6 +408,31 @@
       </div>
     </form>
   </dialog>
+  <dialog id="study-dlg" aria-labelledby="sd-title">
+    <form method="dialog" class="study-form" onsubmit="return false">
+      <h2 id="sd-title">🎯 Banao</h2>
+      <div class="two-col">
+        <div><label for="sd-kind">Kya banana hai</label>
+        <select id="sd-kind"><option value="cards">🃏 Flashcards</option><option value="quiz">❓ Quiz (MCQ)</option><option value="plan">📅 Revision plan</option></select></div>
+        <div><label for="sd-source">Kahan se</label>
+        <select id="sd-source"><option value="note">📝 Library note / ⭐ saved answer</option><option value="chat">💬 Ek chat</option><option value="file">📎 File (PDF, Word, TXT, photo)</option><option value="text">✍️ Text paste karo</option></select></div>
+      </div>
+      <div id="sd-note-row"><label for="sd-note">Note chuno</label><select id="sd-note"></select></div>
+      <div id="sd-chat-row" hidden><label for="sd-chat">Chat chuno</label><select id="sd-chat"></select></div>
+      <div id="sd-file-row" hidden><label>File</label><div class="key-tools"><button type="button" id="sd-pick" class="btn small-btn">📎 File chuno</button><span id="sd-file-name" class="small">Koi file nahi chuni</span></div>
+        <input id="sd-file" type="file" accept="image/*,application/pdf,text/*,.txt,.md,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden /></div>
+      <div id="sd-text-row" hidden><label for="sd-text">Notes / syllabus / chapter</label><textarea id="sd-text" rows="6" placeholder="Yahan apne notes ya syllabus paste karo…"></textarea></div>
+      <div id="sd-count-row"><label for="sd-count">Kitne</label><input id="sd-count" type="number" min="3" max="40" value="15" inputmode="numeric" /></div>
+      <div id="sd-plan-row" class="two-col" hidden>
+        <div><label for="sd-exam">Exam ki date</label><input id="sd-exam" type="date" /></div>
+        <div><label for="sd-minutes">Roz kitne minute</label><input id="sd-minutes" type="number" min="15" max="600" step="15" value="60" inputmode="numeric" /></div>
+      </div>
+      <p class="small">S tumhari selected AI (⚙ Settings) se banata hai: 1 request lagti hai. Bani hui cheezein isi device pe save hoti hain aur offline bhi chalti hain.</p>
+      <p id="sd-status" class="key-status" role="status"></p>
+      <div class="dialog-actions"><div class="right"><button type="button" id="sd-cancel" class="btn">Cancel</button><button type="button" id="sd-go" class="btn primary">✨ Banao</button></div></div>
+    </form>
+  </dialog>
+
   <dialog id="about" aria-labelledby="about-title">
     <div class="about">
       <button type="button" class="icon-btn about-x" aria-label="Close">✕</button>
@@ -361,6 +449,8 @@
         <li>📷 Photos, 📄 PDF, Word, TXT aur Markdown samajhna</li>
         <li>🎤 Voice typing, 🔊 jawab bol ke sunana, 🗣 voice chat</li>
         <li>📚 Study mode: quiz, flashcards, notes · 🧠 Memory · ⭐ Library</li>
+        <li>🎯 Study tools: 🃏 flashcards (spaced repetition), ❓ quiz, 📅 revision plan, 🔥 streak</li>
+        <li>📲 App ki tarah install, bina internet purani chats · ☁️ optional login + sync</li>
       </ul>
       <h3>AI providers</h3>
       <p>Google Gemini (free key), OpenRouter (free models) aur Anthropic Claude (paid). Tum apni key daalte ho; S seedha usi provider se baat karta hai.</p>

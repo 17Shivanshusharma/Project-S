@@ -1,0 +1,29 @@
+# One-click deploy of S's optional server (Cloudflare Worker in backend/).
+# Needs 2 repository secrets (Settings → Secrets and variables → Actions):
+#   CLOUDFLARE_API_TOKEN  (template "Edit Cloudflare Workers")
+#   CLOUDFLARE_ACCOUNT_ID
+# Optional: GEMINI_KEY (sets/updates the Worker's secret key). Steps: docs/DEPLOY-WORKER.md
+name: Deploy S server (Cloudflare Worker)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the Worker first
+        run: node backend/test-worker.mjs
+      - name: Deploy
+        working-directory: backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+        run: |
+          npx --yes wrangler@4 deploy
+          if [ -n "$GEMINI_KEY" ]; then printf '%s' "$GEMINI_KEY" | npx --yes wrangler@4 secret put GEMINI_KEY; fi

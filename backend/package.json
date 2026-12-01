@@ -1,1 +1,10 @@
-{ "type": "module" }
+{
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node test-worker.mjs",
+    "deploy": "npx --yes wrangler@4 deploy",
+    "set-key": "npx --yes wrangler@4 secret put GEMINI_KEY",
+    "check": "npx --yes wrangler@4 deploy --dry-run --outdir .wrangler-dry"
+  }
+}

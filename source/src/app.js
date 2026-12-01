@@ -24,6 +24,8 @@ import { drawGraph } from "./graph.js";
 import { pdfDocument, makePdf, printDoc } from "./pdf.js";
 import { WEB_TOOLS, webSearch, readWebpage } from "./search.js";
 import { SUBJECTS, detectSubject, applySubject } from "./subjects.js";
+import { initStudy, markActive } from "./study.js";
+import { createSync, validUrl } from "./sync.js";
 
 const NAME = "S";
 const $ = (sel) => document.querySelector(sel);
@@ -104,6 +106,8 @@ if (!saved.v5) {
   saved.v5 = true;
 }
 let settings = { ...DEFAULT_SETTINGS, ...saved };
+let sync = null; // optional cloud sync (Supabase), set up at the end
+let study = null; // Study tools (flashcards, quiz, revision plan, streak), set up at the end
 const KEY_NAMES = ["geminiKey", "openrouterKey", "claudeKey"];
 // "Don't keep keys on this device": keys live in sessionStorage and vanish when the tab closes.
 if (settings.keepKeys === false) {
@@ -189,6 +193,8 @@ const MEMORY_MAX = 60;
 let memory = prefs.get("memory", []);
 function saveMemory() {
   prefs.set("memory", memory);
+  prefs.set("memory-at", Date.now());
+  sync?.changed("memory", "all");
 }
 // Memory never keeps private details, even if the AI tries to save them.
 const SENSITIVE = [
@@ -298,15 +304,15 @@ ${settings.personality ? "\nExtra instructions from your owner:\n" + settings.pe
 // =====================================================================
 const db = (() => {
   let dbp = null;
-  const mem = { meta: new Map(), chats: new Map(), notes: new Map() }; // fallback if IndexedDB is blocked
+  const mem = { meta: new Map(), chats: new Map(), notes: new Map(), study: new Map() }; // fallback if IndexedDB is blocked
   function open() {
     if (dbp) return dbp;
     dbp = new Promise((resolve) => {
       try {
-        const req = indexedDB.open("s-ai", 2);
+        const req = indexedDB.open("s-ai", 3);
         req.onupgradeneeded = () => {
           const d = req.result;
-          for (const name of ["meta", "chats", "notes"]) if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, { keyPath: "id" });
+          for (const name of ["meta", "chats", "notes", "study"]) if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, { keyPath: "id" });
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => resolve(null);
@@ -340,12 +346,15 @@ const db = (() => {
       const meta = { id: chat.id, title: chat.title, updatedAt: chat.updatedAt, fileCount, subject: chat.subject || "general", pinned: !!chat.pinned, folder: chat.folder || "" };
       await run("chats", "readwrite", (s, m) => (s ? s.put(chat) : m.set(chat.id, chat)));
       await run("meta", "readwrite", (s, m) => (s ? s.put(meta) : m.set(meta.id, meta)));
+      sync?.changed("chat", chat.id);
     },
     async del(id) {
       await run("chats", "readwrite", (s, m) => (s ? s.delete(id) : m.delete(id)));
       await run("meta", "readwrite", (s, m) => (s ? s.delete(id) : m.delete(id)));
+      sync?.changed("chat", id, true);
     },
     async clear() {
+      if (sync?.loggedIn()) for (const c of await this.list()) sync.changed("chat", c.id, true);
       await run("chats", "readwrite", (s, m) => (s ? s.clear() : m.clear()));
       await run("meta", "readwrite", (s, m) => (s ? s.clear() : m.clear()));
     },
@@ -357,8 +366,21 @@ const db = (() => {
     async putNote(n) {
       n.updatedAt = Date.now();
       await run("notes", "readwrite", (s, m) => (s ? s.put(n) : m.set(n.id, n)));
+      sync?.changed("note", n.id);
     },
-    delNote: (id) => run("notes", "readwrite", (s, m) => (s ? s.delete(id) : m.delete(id))),
+    async delNote(id) {
+      await run("notes", "readwrite", (s, m) => (s ? s.delete(id) : m.delete(id)));
+      sync?.changed("note", id, true);
+    },
+    // Study tools: flashcard decks, quizzes and revision plans
+    async study() {
+      const rows = await run("study", "readonly", (s, m) => (s ? s.getAll() : { result: [...m.values()] }));
+      return (rows || []).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    },
+    putStudy: (x) => run("study", "readwrite", (s, m) => (s ? s.put(x) : m.set(x.id, x))),
+    delStudy: (id) => run("study", "readwrite", (s, m) => (s ? s.delete(id) : m.delete(id))),
+    // Raw access for cloud sync (writes without changing updatedAt)
+    putRaw: (store, x) => run(store, "readwrite", (s, m) => (s ? s.put(x) : m.set(x.id, x))),
   };
 })();
 
@@ -815,6 +837,13 @@ function addExtras(bubble, getText, sources = []) {
     speak.onclick = () => readAloud(getText(), speak);
     box.appendChild(speak);
   }
+  const cards = document.createElement("button");
+  cards.type = "button";
+  cards.className = "act-btn";
+  cards.textContent = "🃏 Flashcards";
+  cards.title = "Is jawab se flashcards ya quiz banao";
+  cards.onclick = () => study.openCreate({ kind: "cards", text: cleanAnswer(getText()) });
+  box.appendChild(cards);
   const save = document.createElement("button");
   save.type = "button";
   save.className = "act-btn";
@@ -1234,68 +1263,77 @@ async function addFiles(fileList) {
       toast("Up to 10 attachments per message.");
       break;
     }
+    const f = await fileToAttachment(file);
+    if (f) pendingFiles.push(f);
+  }
+  renderPending();
+}
+// Reads one picked file into an attachment (photo, PDF, Word or text), after checking its real content.
+// Returns null (and shows why) when the file can't be used. Also used by the Study tools.
+async function fileToAttachment(file) {
+  {
     if (!file.size) {
       toast(`${file.name}: ye file khaali hai (0 bytes).`);
-      continue;
+      return null;
     }
     try {
       if (file.type.startsWith("image/")) {
         if (file.size > 30e6) {
           toast(`${file.name} is too big (max 30 MB photo).`);
-          continue;
+          return null;
         }
         const { mime, data } = await shrinkImage(file).catch(() => {
           throw new Error("photo khul nahi paayi (shayad HEIC ya kharab file). JPG/PNG try karo");
         });
-        pendingFiles.push({ kind: "image", mime, data, name: file.name || "photo.jpg" });
+        return { kind: "image", mime, data, name: file.name || "photo.jpg" };
       } else if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
         if (file.size > MAX_FILE_MB * 1e6) {
           toast(`${file.name} is too big (max ${MAX_FILE_MB} MB).`);
-          continue;
+          return null;
         }
         const head = latin1(await headOf(file));
         if (!head.includes("%PDF")) {
           toast(`${file.name}: ye asli PDF nahi lagti (file kharab hai ya naam galat hai).`);
-          continue;
+          return null;
         }
         const info = pdfInfo(new Uint8Array(await file.arrayBuffer()));
         if (info.locked) toast(`🔒 ${file.name} password/lock wali PDF hai. AI shayad isko padh na paaye.`);
         const data = (await readAs(file, "dataurl")).split(",")[1];
-        pendingFiles.push({ kind: "pdf", mime: "application/pdf", data, name: file.name, size: file.size, pages: info.pages || undefined, locked: info.locked || undefined });
+        return { kind: "pdf", mime: "application/pdf", data, name: file.name, size: file.size, pages: info.pages || undefined, locked: info.locked || undefined };
       } else if (/\.docx$/i.test(file.name) || file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
         if (file.size > MAX_FILE_MB * 1e6) {
           toast(`${file.name} is too big (max ${MAX_FILE_MB} MB).`);
-          continue;
+          return null;
         }
         const head = await headOf(file, 4);
         if (head[0] !== 0x50 || head[1] !== 0x4b) {
           toast(`${file.name}: ye asli Word (.docx) file nahi lagti. Purani .doc file ho to Word mein "Save as .docx" karo.`);
-          continue;
+          return null;
         }
         const text = await readDocx(file).catch(() => {
           throw new Error("Word file ka text nahi nikal paaye (file kharab ho sakti hai)");
         });
         if (!text.trim()) {
           toast(`${file.name}: is Word file mein koi text nahi mila (shayad sirf photos hain).`);
-          continue;
+          return null;
         }
-        pendingFiles.push({ kind: "text", mime: "text/plain", text: text.slice(0, MAX_TEXT), name: file.name, size: file.size });
         if (text.length > MAX_TEXT) toast(`${file.name} is very long; S kept the first ${Math.round(MAX_TEXT / 1000)}k characters.`);
+        return { kind: "text", mime: "text/plain", text: text.slice(0, MAX_TEXT), name: file.name, size: file.size };
       } else if (file.type.startsWith("text/") || TEXT_EXT.test(file.name)) {
         if (file.size > MAX_FILE_MB * 1e6) {
           toast(`${file.name} is too big (max ${MAX_FILE_MB} MB).`);
-          continue;
+          return null;
         }
         if ((await headOf(file, 4096)).includes(0)) {
           toast(`${file.name}: isme text nahi, binary data hai. S photo, PDF, Word aur text files padh sakta hai.`);
-          continue;
+          return null;
         }
         let text = await readAs(file, "text");
         if (text.length > MAX_TEXT) {
           text = text.slice(0, MAX_TEXT) + "\n…(file cut off here)";
           toast(`${file.name} is very long; S kept the first ${Math.round(MAX_TEXT / 1000)}k characters.`);
         }
-        pendingFiles.push({ kind: "text", mime: "text/plain", text, name: file.name, size: file.size });
+        return { kind: "text", mime: "text/plain", text, name: file.name, size: file.size };
       } else {
         toast(`${file.name}: S can read photos, PDF, Word (.docx), TXT and Markdown files.`);
       }
@@ -1303,8 +1341,8 @@ async function addFiles(fileList) {
       console.error(err);
       toast(`Couldn't read ${file.name}${err?.message && !/^\w+Error$/.test(err.name) ? ": " + err.message : ""}.`);
     }
+    return null;
   }
-  renderPending();
 }
 
 function renderPending() {
@@ -1536,6 +1574,10 @@ async function send(text) {
   }
 }
 async function sendNow(text) {
+  if (navigator.onLine === false) {
+    toast("📴 Internet nahi hai. Purani chats, Library aur Study tools offline chalte hain; naya sawaal net aane pe bhejo.");
+    return;
+  }
   if (!activeKey()) {
     openSettings("Paste your API key first, then send your message again.");
     return;
@@ -1579,6 +1621,10 @@ async function sendNow(text) {
 
   input.value = "";
   autoGrow();
+  if (!chat.temp) {
+    markActive("chat");
+    study?.renderStreak();
+  }
   addMessage("user", text, files, chat.messages.length - 1);
   return answer(chat, userMsg, null);
 }
@@ -1818,6 +1864,69 @@ async function quickAsk(prompt) {
   }
   const client = new Anthropic({ apiKey: settings.claudeKey, dangerouslyAllowBrowser: true, maxRetries: 0, timeout: 20000 });
   const m = await client.messages.create({ model: "claude-haiku-5-5", max_tokens: 60, messages: [{ role: "user", content: prompt }] });
+  return m.content.filter((x) => x.type === "text").map((x) => x.text).join("");
+}
+
+// One bigger request that must come back as JSON (Study tools: flashcards, quiz, plan).
+// Files (PDF, photo, text) are sent the same way as in a chat. Tries the free Gemini models in order.
+// Non-streaming requests can take a while for big outputs, so they get 2.5 minutes.
+async function longFetch(url, opts) {
+  try {
+    return await fetch(url, { ...opts, signal: AbortSignal.timeout(globalThis.__sTest?.longMs || 150000) });
+  } catch (err) {
+    throw new Error(err?.name === "TimeoutError" ? "AI ne 2.5 minute tak jawab nahi diya" : "AI server tak nahi pahunch paaye (internet check karo)");
+  }
+}
+async function aiJSON(prompt, files = [], maxTokens = 8000) {
+  const b = settings.provider;
+  if (!keyFor(b)) {
+    openSettings("Study tools ke liye pehle AI key daalo.");
+    throw new Error("AI key nahi hai");
+  }
+  if (navigator.onLine === false) throw new Error("📴 Internet nahi hai");
+  const sys = "You make study material for a student. Reply with valid JSON only, no Markdown fences, no extra text.";
+  const textFile = (f) => `File "${f.name}":\n${String(f.text || "").slice(0, 200000)}`;
+  if (b === "gemini") {
+    const parts = files.map((f) => (f.kind === "text" ? { text: textFile(f) } : { inline_data: { mime_type: f.mime, data: f.data } }));
+    parts.push({ text: prompt });
+    let last = null;
+    for (const model of geminiOrder()) {
+      const res = await longFetch(`${geminiBase()}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: "POST",
+        headers: geminiHeaders(),
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts }], generationConfig: { maxOutputTokens: maxTokens, responseMimeType: "application/json" } }),
+      });
+      if (res.ok) {
+        const j = await res.json();
+        const t = (j.candidates?.[0]?.content?.parts || []).filter((x) => !x.thought).map((x) => x.text || "").join("");
+        if (t.trim()) return t;
+        last = new Error("Gemini ne khaali jawab diya");
+        continue;
+      }
+      last = await geminiError(res);
+      if (![404, 429, 500, 503].includes(res.status)) break;
+    }
+    throw last || new Error("Gemini se jawab nahi aaya");
+  }
+  if (b === "openrouter") {
+    const content = files.map((f) =>
+      f.kind === "image" ? { type: "image_url", image_url: { url: `data:${f.mime};base64,${f.data}` } } : f.kind === "pdf" ? { type: "file", file: { filename: f.name, file_data: `data:application/pdf;base64,${f.data}` } } : { type: "text", text: textFile(f) },
+    );
+    content.push({ type: "text", text: prompt });
+    const res = await longFetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.openrouterKey}`, "X-Title": "S" },
+      body: JSON.stringify({ model: "openrouter/free", messages: [{ role: "system", content: sys }, { role: "user", content }], max_tokens: maxTokens }),
+    });
+    if (!res.ok) throw new Error(`OpenRouter error ${res.status}: ${(await apiMessage(res)).slice(0, 200)}`);
+    return (await res.json()).choices?.[0]?.message?.content || "";
+  }
+  const content = files.map((f) =>
+    f.kind === "image" ? { type: "image", source: { type: "base64", media_type: f.mime, data: f.data } } : f.kind === "pdf" ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: f.data } } : { type: "text", text: textFile(f) },
+  );
+  content.push({ type: "text", text: prompt });
+  const client = new Anthropic({ apiKey: settings.claudeKey, dangerouslyAllowBrowser: true, maxRetries: 2, timeout: 120000 });
+  const m = await client.messages.create({ model: claudeOrder()[0], max_tokens: maxTokens, system: sys, messages: [{ role: "user", content }] });
   return m.content.filter((x) => x.type === "text").map((x) => x.text).join("");
 }
 
@@ -2404,6 +2513,7 @@ function openSettings(note = "") {
   document.querySelectorAll(".key-status").forEach((x) => (x.textContent = ""));
   showStorage();
   renderMemory();
+  renderSync();
   showProviderFields();
   if (!dialog.open) dialog.showModal();
   if (!activeKey()) ({ gemini: $("#set-gkey"), openrouter: $("#set-okey"), claude: $("#set-key") })[settings.provider].focus();
@@ -2596,19 +2706,24 @@ $("#close-side").onclick = $("#scrim").onclick = () => document.body.classList.r
 // ---------- Sidebar views: History (chat list) and Library (all uploaded files) ----------
 const showingLibrary = () => !$("#library").hidden;
 function showView(view) {
-  const lib = view === "library";
-  $("#chat-pdf").hidden = lib || !currentChat?.messages.length;
-  $("#library").hidden = !lib;
-  messagesEl.hidden = lib;
-  $("#composer").hidden = lib;
-  $("#chips").hidden = lib;
-  $("#tray").hidden = lib || !pendingFiles.length;
-  document.querySelector(".hint").hidden = lib;
-  $("#nav-history").classList.toggle("active", !lib);
-  $("#nav-library").classList.toggle("active", lib);
-  if (lib) {
+  const side = view === "library" || view === "study";
+  $("#chat-pdf").hidden = side || !currentChat?.messages.length;
+  $("#library").hidden = view !== "library";
+  $("#study").hidden = view !== "study";
+  messagesEl.hidden = side;
+  $("#composer").hidden = side;
+  $("#chips").hidden = side;
+  $("#tray").hidden = side || !pendingFiles.length;
+  document.querySelector(".hint").hidden = side;
+  $("#nav-history").classList.toggle("active", !side);
+  $("#nav-library").classList.toggle("active", view === "library");
+  $("#nav-study").classList.toggle("active", view === "study");
+  if (view === "library") {
     $("#chat-title").textContent = "Library";
     renderLibrary();
+  } else if (view === "study") {
+    $("#chat-title").textContent = "Study tools";
+    study.render();
   } else $("#chat-title").textContent = currentChat?.title || "New chat";
 }
 $("#nav-history").onclick = () => {
@@ -2618,6 +2733,10 @@ $("#nav-history").onclick = () => {
 $("#nav-library").onclick = () => {
   document.body.classList.remove("side-open");
   showView("library");
+};
+$("#nav-study").onclick = () => {
+  document.body.classList.remove("side-open");
+  showView("study");
 };
 $("#chat-search").addEventListener("input", () => renderSidebar());
 
@@ -2702,11 +2821,11 @@ $("#vp-stop").onclick = () => {
 };
 
 let libTab = "files";
-document.querySelectorAll(".lib-tab").forEach(
+document.querySelectorAll("#library .lib-tab").forEach(
   (t) =>
     (t.onclick = () => {
       libTab = t.dataset.tab;
-      document.querySelectorAll(".lib-tab").forEach((x) => {
+      document.querySelectorAll("#library .lib-tab").forEach((x) => {
         x.classList.toggle("active", x === t);
         x.setAttribute("aria-selected", String(x === t));
       });
@@ -2963,8 +3082,9 @@ async function exportBackup() {
     if (c) chats.push(c);
   }
   const notes = await db.notes().catch(() => []);
+  const studyItems = await db.study().catch(() => []);
   const safe = Object.fromEntries(SAFE_SETTINGS.map((k) => [k, settings[k]]));
-  let json = JSON.stringify({ app: "Project S", version: 6, exportedAt: new Date().toISOString(), chats, memory, notes, settings: safe }, null, 1);
+  let json = JSON.stringify({ app: "Project S", version: 7, exportedAt: new Date().toISOString(), chats, memory, notes, study: studyItems, settings: safe }, null, 1);
   // If a key was ever pasted into a chat, take it out of the backup.
   let removed = 0;
   for (const k of KEY_NAMES) {
@@ -2976,7 +3096,7 @@ async function exportBackup() {
   }
   json = json.replace(/AIza[0-9A-Za-z_-]{30,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-[A-Za-z0-9_-]{20,}/g, () => (removed++, "[API key removed]"));
   saveBlob(new Blob([json], { type: "application/json" }), `project-s-backup-${new Date().toISOString().slice(0, 10)}.json`);
-  toast(`💾 Backup ready: ${chats.length} chats, ${notes.length} notes, ${memory.length} memories. API keys included nahi hain.` + (removed ? ` (${removed} key chat mein mili thi, hata di.)` : ""));
+  toast(`💾 Backup ready: ${chats.length} chats, ${notes.length} notes, ${studyItems.length} study items, ${memory.length} memories. API keys included nahi hain.` + (removed ? ` (${removed} key chat mein mili thi, hata di.)` : ""));
   return chats.length;
 }
 $("#export-chats").onclick = () => exportBackup();
@@ -2994,8 +3114,11 @@ function checkBackup(data) {
   }
   const notes = Array.isArray(data.notes) ? data.notes.filter((n) => n && typeof n.id === "string" && typeof n.text === "string") : [];
   const mem = Array.isArray(data.memory) ? data.memory.filter((m) => m && typeof m.text === "string") : [];
+  const study = Array.isArray(data.study)
+    ? data.study.filter((x) => x && typeof x.id === "string" && x.id.length < 100 && typeof x.title === "string" && ((x.kind === "cards" && Array.isArray(x.cards)) || (x.kind === "quiz" && Array.isArray(x.questions)) || (x.kind === "plan" && Array.isArray(x.days))))
+    : [];
   const safe = data.settings && typeof data.settings === "object" ? Object.fromEntries(SAFE_SETTINGS.filter((k) => k in data.settings && typeof data.settings[k] === typeof DEFAULT_SETTINGS[k]).map((k) => [k, data.settings[k]])) : {};
-  return { chats, skipped, notes, mem, safe };
+  return { chats, skipped, notes, mem, safe, study };
 }
 $("#import-chats").onclick = () => $("#import-file").click();
 $("#import-file").onchange = async (e) => {
@@ -3011,8 +3134,8 @@ $("#import-file").onchange = async (e) => {
       throw new Error("file JSON nahi hai ya kharab ho gayi hai");
     }
     const b = checkBackup(data);
-    if (!b.chats.length && !b.notes.length && !b.mem.length) throw new Error("is backup mein kuch nahi mila");
-    const msg = `Backup mein: ${b.chats.length} chats, ${b.notes.length} notes, ${b.mem.length} memories${b.skipped ? ` (${b.skipped} kharab chats chhod di jaayengi)` : ""}.\n\nRestore karein? Abhi ki chats delete nahi hongi. Agar koi chat dono jagah hai, to jo nayi (latest) hai wahi rahegi.`;
+    if (!b.chats.length && !b.notes.length && !b.mem.length && !b.study.length) throw new Error("is backup mein kuch nahi mila");
+    const msg = `Backup mein: ${b.chats.length} chats, ${b.notes.length} notes, ${b.study.length} study items, ${b.mem.length} memories${b.skipped ? ` (${b.skipped} kharab chats chhod di jaayengi)` : ""}.\n\nRestore karein? Abhi ki chats delete nahi hongi. Agar koi chat dono jagah hai, to jo nayi (latest) hai wahi rahegi.`;
     if (!confirm(msg)) return;
     let added = 0;
     let kept = 0;
@@ -3030,13 +3153,19 @@ $("#import-file").onchange = async (e) => {
     let memAdded = 0;
     for (const m of b.mem) if (rememberFact(m.text) === "Saved to memory.") memAdded++;
     for (const n of b.notes) await db.putNote({ ...n, title: String(n.title || "Note").slice(0, 120) });
+    const have = new Map((await db.study()).map((x) => [x.id, x]));
+    for (const x of b.study) {
+      if ((have.get(x.id)?.updatedAt || 0) >= (x.updatedAt || 0)) continue;
+      await db.putStudy({ ...x, title: x.title.slice(0, 80), updatedAt: x.updatedAt || Date.now() });
+      sync?.changed("study", x.id);
+    }
     if (Object.keys(b.safe).length && confirm("Backup mein settings bhi hain (mode, language, style… API key nahi). Unhe bhi lagayein?")) {
       Object.assign(settings, b.safe);
       saveSettings();
     }
     renderMemory();
     renderSidebar();
-    toast(`✅ ${added} chats restore hui${kept ? `, ${kept} pehle se nayi thi (wahi rakhi)` : ""}. ${memAdded} memories, ${b.notes.length} notes.`);
+    toast(`✅ ${added} chats restore hui${kept ? `, ${kept} pehle se nayi thi (wahi rakhi)` : ""}. ${memAdded} memories, ${b.notes.length} notes, ${b.study.length} study items.`);
   } catch (err) {
     toast("Restore nahi hua: " + err.message);
   }
@@ -3182,6 +3311,120 @@ document.querySelectorAll(".set-tabs a").forEach(
       $(a.getAttribute("href")).scrollIntoView({ behavior: "smooth", block: "start" });
     }),
 );
+
+// ---------- 🩺 S check: real tests on this device (storage, offline, mic, real AI answer, search, sync) ----------
+function browserName() {
+  const ua = navigator.userAgent;
+  const os = /iPhone|iPad|iPod/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "?";
+  const br = /EdgA?\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /CriOS|Chrome\//.test(ua) ? "Chrome" : /FxiOS|Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "?";
+  return `${br} on ${os}`;
+}
+let checkReport = "";
+$("#run-check").onclick = async () => {
+  const list = $("#check-list");
+  const btn = $("#run-check");
+  btn.disabled = true;
+  list.innerHTML = "";
+  const lines = [`Project S check · ${new Date().toLocaleString()} · ${browserName()}${standalone() ? " (installed app)" : ""}`];
+  const row = (label) => {
+    const li = document.createElement("li");
+    li.textContent = "⏳ " + label;
+    list.appendChild(li);
+    return (mark, detail = "") => {
+      li.textContent = `${mark} ${label}${detail ? ": " + detail : ""}`;
+      lines.push(li.textContent);
+    };
+  };
+  const step = async (label, fn) => {
+    const done = row(label);
+    const t0 = performance.now();
+    try {
+      const r = await fn();
+      const [mark, detail] = Array.isArray(r) ? r : ["✅", r || ""];
+      done(mark, `${detail}${mark === "✅" && performance.now() - t0 > 400 ? ` (${((performance.now() - t0) / 1000).toFixed(1)} s)` : ""}`);
+    } catch (e) {
+      done("❌", String(e?.message || e).slice(0, 160));
+    }
+  };
+  await step("Browser", () => browserName() + (window.isSecureContext ? " · secure (https)" : " · file se khula (mic/offline/install nahi chalenge)"));
+  await step("Storage (IndexedDB)", async () => {
+    const ok = await new Promise((resolve) => {
+      try {
+        const req = indexedDB.open("s-check", 1);
+        req.onupgradeneeded = () => req.result.createObjectStore("t");
+        req.onerror = () => resolve(false);
+        req.onsuccess = () => {
+          const tx = req.result.transaction("t", "readwrite");
+          tx.objectStore("t").put("ok", "k");
+          tx.oncomplete = () => (req.result.close(), resolve(true));
+          tx.onerror = () => resolve(false);
+        };
+      } catch {
+        resolve(false);
+      }
+    });
+    if (!ok) return ["❌", "browser storage band hai (private mode?). Chats save nahi hongi"];
+    const persisted = await navigator.storage?.persisted?.();
+    return `${(await db.list()).length} chats save hain${persisted ? " · auto-delete se protected" : ""}`;
+  });
+  await step("Offline mode", async () => {
+    if (!canSW) return ["⚠", "sirf https link (GitHub Pages) pe chalta hai, file se nahi"];
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return ["⚠", "abhi register nahi hua; page ek baar reload karo"];
+    const keys = await caches.keys();
+    return keys.some((k) => k.startsWith("s-app-")) ? "ready: bina net ke bhi S khulega" : ["⚠", "cache ban raha hai, thodi der mein reload karo"];
+  });
+  await step("Install (app)", () => (standalone() ? "app ki tarah khula hai ✅" : installEvent ? "📲 Install button sidebar mein hai" : isIOS ? "Safari: Share → Add to Home Screen" : ["⚠", "browser ne abhi install offer nahi kiya (menu ⋮ → Install app try karo)"]));
+  await step("Mic (voice typing)", () => (SR ? (window.isSecureContext ? "browser support karta hai (🎤 Mic test upar Voice mein)" : ["⚠", "file se khule page mein mic nahi chalta"]) : ["⚠", "is browser mein voice typing nahi hai (Chrome use karo)"]));
+  await step("Awaaz (read aloud)", () => ("speechSynthesis" in window ? `${speechSynthesis.getVoices().length} voices` : ["⚠", "read aloud support nahi"]));
+  await step("Internet", () => (navigator.onLine === false ? ["❌", "offline"] : "online"));
+  if ($("#check-ai").checked && navigator.onLine !== false) {
+    const b = settings.provider;
+    await step(`${BRAIN_NAMES[b]} key`, async () => {
+      const r = await testKey(b, { gemini: settings.geminiKey, openrouter: settings.openrouterKey, claude: settings.claudeKey }[b]);
+      return [r.startsWith("✅") ? "✅" : r.startsWith("⚠") ? "⚠" : "❌", r.replace(/^\S+\s*/, "")];
+    });
+    if (keyFor(b)) {
+      await step(`Asli jawab (${BRAIN_NAMES[b]})`, async () => {
+        const t = (await quickAsk("What is 7 times 8? Reply with the number only.")).trim();
+        return /56/.test(t) ? `"${t.slice(0, 40)}" sahi` : ["⚠", `jawab aaya par ajeeb: "${t.slice(0, 60)}"`];
+      });
+      await step("Flashcards banana (JSON)", async () => {
+        const raw = await aiJSON('Make 2 flashcards from: "Photosynthesis makes glucose from CO2 and water using sunlight. It happens in chloroplasts." Reply with JSON only: {"title":"...","cards":[{"q":"...","a":"..."}]}', [], 600);
+        const j = JSON.parse(raw.replace(/^```(?:json)?|```$/g, "").trim().replace(/^[^{[]*/, ""));
+        const n = (j.cards || []).length;
+        return n ? `${n} cards bane` : ["❌", "cards nahi aaye"];
+      });
+    }
+    await step("Web search (Wikipedia / Google)", async () => {
+      const r = await webSearch("Taj Mahal", { geminiKey: settings.geminiKey, model: GEMINI_BY_MODE.fast[0], signal: AbortSignal.timeout(25000) });
+      if (/^Error/.test(r.text)) return ["❌", r.text.slice(7, 120)];
+      if (!r.sources.length) return ["⚠", "search chala par koi result nahi aaya"];
+      return `${r.sources.length} sources (${/Wikipedia/.test(r.text) ? "Wikipedia" : "Google"})`;
+    });
+    await step("Website reader (Links check)", async () => {
+      const r = await readWebpage("https://en.wikipedia.org/wiki/Taj_Mahal", AbortSignal.timeout(25000));
+      return /^Error/.test(r.text) ? ["⚠", "page reader (r.jina.ai) nahi khula; search phir bhi chalega"] : `page padh liya (${Math.round(r.text.length / 1000)}k letters)`;
+    });
+  }
+  await step("Cloud sync", async () => {
+    if (!sync.ready()) return ["➖", "set nahi hai (optional)"];
+    if (!sync.loggedIn()) return ["➖", "login nahi kiya (optional)"];
+    const r = await sync.syncNow();
+    return r ? `${sync.user()?.email ? "logged in" : ""} · ${r.sent} bheje, ${r.pulled} aaye` : ["⚠", "sync nahi chala"];
+  });
+  checkReport = lines.join("\n");
+  $("#copy-check").hidden = false;
+  btn.disabled = false;
+};
+$("#copy-check").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(checkReport);
+    toast("📋 Report copy ho gaya. Ab kahin bhi paste karo.");
+  } catch {
+    download("project-s-check.txt", checkReport, "text/plain");
+  }
+};
 
 // ---------- Mic test ----------
 const MIC_ERRORS = {
@@ -3349,11 +3592,176 @@ $("#web-toggle").onclick = () => {
 // Quick actions for attached files
 document.querySelectorAll(".doc-act").forEach((b) => (b.onclick = () => send(b.dataset.q)));
 
+// ---------- Optional login + cloud sync ----------
+sync = createSync({
+  db,
+  getMemory: () => memory,
+  setMemory(list) {
+    memory = list.filter((m) => m && typeof m.text === "string" && !sensitiveKind(m.text)).slice(0, MEMORY_MAX);
+    prefs.set("memory", memory);
+  },
+  status: (t) => {
+    const el = $("#sync-status");
+    if (el) el.textContent = t;
+    const side = $("#sync-side");
+    if (side) side.textContent = sync?.loggedIn() ? (t.startsWith("⚠") ? "☁️⚠" : "☁️") : "";
+  },
+  async onPulled(changes) {
+    renderSidebar();
+    const mine = currentChat && changes.find((c) => c.kind === "chat" && c.id === currentChat.id);
+    if (mine && !controller && !sending) {
+      if (mine.deleted) openChat(null);
+      else {
+        currentChat = (await db.get(currentChat.id)) || currentChat;
+        renderMessages(currentChat);
+      }
+    }
+    if (!$("#study").hidden) study.render();
+    if (showingLibrary()) renderLibrary();
+    toast(`☁️ ${changes.length} cheezein doosre device se sync hui.`);
+  },
+});
+function renderSync() {
+  const cfg = sync.config();
+  $("#sync-url").value = cfg.url;
+  $("#sync-anon").value = cfg.anon;
+  $("#sync-off-note").hidden = sync.ready();
+  $("#sync-account").hidden = !sync.ready();
+  $("#sync-server").open = !sync.ready();
+  const u = sync.user();
+  $("#sync-out").hidden = !!u;
+  $("#sync-in").hidden = !u;
+  $("#sync-user").textContent = u?.email || "";
+  if (u && !$("#sync-status").textContent) {
+    const last = sync.lastSync();
+    $("#sync-status").textContent = last ? `Last sync: ${new Date(last).toLocaleString()}` + (sync.pending() ? ` · ${sync.pending()} baaki` : "") : "";
+  }
+}
+async function syncAction(btn, fn) {
+  const st = $("#sync-status");
+  btn.disabled = true;
+  st.textContent = "⏳ …";
+  try {
+    st.textContent = (await fn()) || st.textContent;
+  } catch (e) {
+    st.textContent = "❌ " + (/invalid login/i.test(e.message) ? "Email ya password galat hai." : /not confirmed/i.test(e.message) ? "Email abhi confirm nahi hua. Inbox mein link pe tap karo." : /already registered/i.test(e.message) ? "Is email ka account pehle se hai. Login karo." : e.message);
+  } finally {
+    btn.disabled = false;
+    renderSync();
+    renderSidebar();
+  }
+}
+const syncCreds = () => {
+  const email = $("#sync-email").value.trim();
+  const pass = $("#sync-pass").value;
+  if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error("Sahi email likho.");
+  if (pass.length < 6) throw new Error("Password kam se kam 6 letters ka rakho.");
+  return [email, pass];
+};
+$("#sync-login").onclick = (e) => syncAction(e.target, () => sync.logIn(...syncCreds()).then((m) => (($("#sync-pass").value = ""), m)));
+$("#sync-signup").onclick = (e) => syncAction(e.target, () => sync.signUp(...syncCreds()).then((m) => (($("#sync-pass").value = ""), m)));
+$("#sync-forgot").onclick = (e) =>
+  syncAction(e.target, () => {
+    const email = $("#sync-email").value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error("Upar apna email likho, phir dabao.");
+    return sync.resetPassword(email);
+  });
+$("#sync-now").onclick = (e) => syncAction(e.target, async () => {
+  const r = await sync.syncNow();
+  return r ? `✅ Sync ho gaya: ${r.sent} bheje, ${r.pulled} aaye.` : "";
+});
+$("#sync-logout").onclick = (e) => {
+  if (!confirm("Logout karein? Is device ki chats yahin rahengi, bas sync band ho jaayega.")) return;
+  syncAction(e.target, async () => {
+    await sync.logOut();
+    return "🚪 Logout ho gaya. Chats isi device pe hain.";
+  });
+};
+$("#sync-save-server").onclick = () => {
+  const url = $("#sync-url").value.trim();
+  const anon = $("#sync-anon").value.trim();
+  if (url && !validUrl(url)) return ($("#sync-status").textContent = "❌ URL aisa hona chahiye: https://xxxx.supabase.co");
+  if (url && anon.length < 20) return ($("#sync-status").textContent = "❌ Anon key poori paste karo.");
+  sync.setConfig(url, anon);
+  $("#sync-status").textContent = url ? "✅ Sync server save ho gaya. Ab login karo." : "Sync server hata diya.";
+  renderSync();
+};
+sync.start();
+
+// ---------- Study tools ----------
+study = initStudy({
+  store: { list: () => db.study(), put: (x) => db.putStudy(x), del: (id) => db.delStudy(id) },
+  toast,
+  md: renderMarkdown,
+  aiJSON,
+  fileToAttachment,
+  notes: () => db.notes(),
+  chats: () => db.list(),
+  async chatText(id) {
+    const c = await db.get(id);
+    const files = [];
+    const text = (c?.messages || [])
+      .map((m) => {
+        for (const f of m.attachments || []) if (files.length < 3 && f.data && f.kind !== "image") files.push(f);
+        return `${m.role === "user" ? "Student" : "S"}: ${cleanAnswer(textOf(m.content))}`;
+      })
+      .join("\n\n");
+    return { title: c?.title || "Chat", text, files };
+  },
+  language: () => ({ hinglish: "Hinglish (Hindi in Roman letters mixed with English)", hindi: "Hindi (Devanagari)", english: "English" })[settings.language] || "the same language as the material (use simple Hinglish if the material is in Hindi or Hinglish)",
+  show: () => showView("study"),
+  onChange: (kind, id, deleted) => sync?.changed(kind, id, deleted),
+});
+
+// ---------- Installable app (PWA) + offline ----------
+// sw.js caches the app so it opens with no internet; chats are already stored in this browser.
+const canSW = "serviceWorker" in navigator && (location.protocol === "https:" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname));
+if (canSW) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch((e) => console.warn("offline mode unavailable", e)));
+const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let installEvent = null;
+addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installEvent = e;
+  $("#install-app").hidden = false;
+});
+addEventListener("appinstalled", () => {
+  $("#install-app").hidden = true;
+  toast("📲 S install ho gaya! Ab home screen se kholo.");
+});
+if (isIOS && !standalone() && canSW) $("#install-app").hidden = false;
+$("#install-app").onclick = async () => {
+  if (installEvent) {
+    installEvent.prompt();
+    const { outcome } = await installEvent.userChoice.catch(() => ({}));
+    if (outcome === "accepted") $("#install-app").hidden = true;
+    installEvent = null;
+  } else if (isIOS) toast("📲 iPhone pe: Safari mein neeche Share (⬆️) dabao → \"Add to Home Screen\" → Add.");
+  else toast("📲 Browser menu (⋮) → \"Install app\" / \"Add to Home screen\" dabao.");
+};
+function netState() {
+  const off = navigator.onLine === false;
+  $("#net-pill").hidden = !off;
+  document.body.classList.toggle("offline", off);
+}
+addEventListener("offline", () => {
+  netState();
+  toast("📴 Internet chala gaya. Purani chats, Library aur Study tools chalte rahenge.");
+});
+addEventListener("online", () => {
+  netState();
+  toast("🌐 Internet wapas aa gaya.");
+});
+netState();
+
 stars = startStarfield($("#stars"));
 setBusy(false);
 migrateOldChats()
   .catch(console.error)
-  .finally(() => openChat(null));
+  .finally(async () => {
+    await openChat(null);
+    if (new URLSearchParams(location.search).get("view") === "study") showView("study");
+  });
 playIntro().then(() => {
   if (!activeKey()) openGuide();
 });

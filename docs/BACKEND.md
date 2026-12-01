@@ -23,9 +23,11 @@ Phone (S)  ──►  your Worker (holds GEMINI_KEY, checks origin / model / siz
 - The rate limit is counted per Worker instance in memory, so it's a soft limit. For a strict one, use Cloudflare's Rate Limiting binding or KV.
 - The origin check stops other websites, not someone who writes their own script and fakes the header. Anyone who can use your public app can use your quota through it. Keep Google's own quota limits on the key.
 - Only **Gemini** goes through this server. OpenRouter and Claude keys still stay in the browser if you use them.
-- There is no login and no cloud sync. Chats still live only in each user's browser.
+- Login and cloud sync of chats are separate and optional: see [CLOUD-SYNC.md](CLOUD-SYNC.md).
 
 ## Setup (Hinglish, about 10 minutes)
+
+Full step-by-step with a one-click GitHub button: **[DEPLOY-WORKER.md](DEPLOY-WORKER.md)**. Short version:
 
 1. [dash.cloudflare.com](https://dash.cloudflare.com) pe free account banao.
 2. **Workers & Pages → Create → Create Worker** → naam do (jaise `s-proxy`) → **Deploy**.
