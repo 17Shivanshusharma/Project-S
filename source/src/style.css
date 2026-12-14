@@ -866,3 +866,12 @@ body.temp-mode #composer { box-shadow: 0 0 0 1px rgba(253, 230, 138, 0.45); }
 #mic-help .mh-actions { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 8px; }
 #mic-help .mh-actions .btn { width: 100%; justify-content: center; text-align: center; }
 #mic-help h2 { margin-top: 4px; }
+
+/* Intro sound button (browsers need a tap before playing sound) */
+.intro-sound {
+  position: absolute; top: calc(16px + var(--safe-t, 0px)); right: 16px; z-index: 3;
+  font: inherit; font-size: 13px; padding: 8px 14px; border-radius: 999px; cursor: pointer;
+  color: #dbeafe; background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(129, 172, 255, 0.45);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.intro-sound.on { padding: 8px 11px; }

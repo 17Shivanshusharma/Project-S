@@ -215,6 +215,22 @@ async function ask(page, q, timeout = 30000) {
     await ctx.close();
   }
 
+  // 6. Intro sound: browsers block sound until a tap, so a button turns it on without skipping the intro
+  {
+    const ctx = await setup(browser, site.url, { answerFor: () => ({ text: "x" }) });
+    const page = await ctx.newPage();
+    page.on("pageerror", (e) => allErrors.push(e.message));
+    await page.goto(site.url);
+    await page.waitForTimeout(500);
+    check("intro shows the sound button", (await page.textContent("#intro-sound")).includes("Tap for sound"));
+    await page.click("#intro-sound");
+    await page.waitForTimeout(300);
+    check("tapping it turns sound on and doesn't skip the intro", (await page.textContent("#intro-sound")) === "🔊" && (await page.evaluate(() => !document.getElementById("intro").classList.contains("leaving"))));
+    await page.click("#intro-sound");
+    check("tapping again mutes and remembers it", await page.evaluate(() => localStorage.getItem("s-ai:intro-muted") === "1"));
+    await ctx.close();
+  }
+
   check("no page errors", allErrors.length === 0, allErrors.join(" | "));
   await browser.close();
   site.close();

@@ -3,7 +3,7 @@
 // - Chats, Library and Study tools already live in the browser (IndexedDB), so they open offline.
 // - The maths engine (Pyodide/SymPy from cdn.jsdelivr.net) is cached after its first use.
 // - AI, search and sync requests always go to the network (never cached).
-const VERSION = "d4e8a64847c2";
+const VERSION = "d7b36df7d0b0";
 const APP = "s-app-" + VERSION;
 const CDN = "s-cdn-v1";
 const CORE = ["./", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/maskable-512.png", "./icons/apple-touch-icon.png"];
