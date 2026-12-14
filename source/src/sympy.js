@@ -6,7 +6,8 @@ export const PYODIDE_VERSION = "314.0.7";
 const CORE_URL = `https://cdn.jsdelivr.net/npm/pyodide@${PYODIDE_VERSION}/`;
 const PACKAGES_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
 const RUN_TIMEOUT_MS = 45000; // a single calculation
-const LOAD_TIMEOUT_MS = 180000; // first download on a slow connection
+const LOAD_TIMEOUT_MS = 75000; // first download on a slow connection
+const RETRY_AFTER_MS = 5 * 60000; // after a failed download, don't make every answer wait for another try
 
 // The Python side: run the code with everything from SymPy ready, print the value of the
 // last line (like a notebook), and send back what it printed or the error.
@@ -96,6 +97,8 @@ onmessage = async ({ data }) => {
 `;
 
 let worker = null;
+let failedAt = 0;
+let failReason = "";
 let readyPromise = null;
 let nextId = 1;
 const waiting = new Map();
@@ -127,7 +130,11 @@ function startWorker() {
       reject(new Error("The maths engine couldn't start: " + (e.message || "unknown error")));
     };
   });
-  readyPromise.catch(() => stopWorker());
+  readyPromise.catch((e) => {
+    failedAt = Date.now();
+    failReason = e.message;
+    stopWorker();
+  });
   worker.postMessage({ type: "init", core: CORE_URL, packages: PACKAGES_URL, prelude: PRELUDE });
 }
 
@@ -143,12 +150,13 @@ export const sympyLoaded = () => !!worker;
 
 // Start downloading early (for example when the user opens a maths chat) so the first answer is quicker.
 export function warmUpSympy() {
-  if (!worker) startWorker();
-  return readyPromise;
+  if (!worker && Date.now() - failedAt > RETRY_AFTER_MS) startWorker();
+  return readyPromise?.catch(() => {});
 }
 
 // Run SymPy code and return what it printed (or the error text, which the AI can use to fix its code).
 export async function runSympy(code, signal) {
+  if (!worker && Date.now() - failedAt < RETRY_AFTER_MS) return `Error: the maths engine isn't available right now (${failReason}). Solve it by hand instead, carefully.`;
   if (!worker) startWorker();
   try {
     await readyPromise;

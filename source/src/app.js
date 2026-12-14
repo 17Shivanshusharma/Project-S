@@ -6,7 +6,7 @@ import DOMPurify from "dompurify";
 import katex from "katex";
 import { startStarfield } from "./space.js";
 import { playIntro } from "./intro.js";
-import { runSympy, sympyLoaded, SYMPY_TOOL, PLOT_TOOL, runPlot } from "./sympy.js";
+import { runSympy, sympyLoaded, SYMPY_TOOL, PLOT_TOOL, runPlot, warmUpSympy } from "./sympy.js";
 import hljs from "highlight.js/lib/core";
 import hlPython from "highlight.js/lib/languages/python";
 import hlJs from "highlight.js/lib/languages/javascript";
@@ -1432,18 +1432,99 @@ const fromFile = () => /^(content|file):$/.test(location.protocol) || !window.is
 const FILE_MIC = `🎙 Phone ki file se khule S mein Chrome mic allow nahi karta. Mic ke liye S ko is link se kholo: ${LIVE_URL} (chats ke liye Settings → Backup se le jaa sakte ho).`;
 let recog = null;
 let micBase = "";
+// Typing by voice still works on every phone through the keyboard's own mic (Gboard, Samsung, SwiftKey).
+let voiceKb = false; // voice chat with the keyboard mic: you speak into the keyboard, S speaks the reply
+
+function micHelp(kind, reason) {
+  const dlg = $("#mic-help");
+  const chat = kind === "chat";
+  $("#mh-why").textContent =
+    reason === "unsupported"
+      ? "Is browser mein voice typing ka system nahi hai."
+      : fromFile()
+        ? "Tumne S phone ki file (Downloads / File Manager) se khola hai. Chrome aisi file ko microphone kabhi nahi deta, isliye 🎤 dabane par kuch nahi hota. Ye S ki galti nahi, Chrome ka security rule hai."
+        : reason === "blocked"
+          ? "Chrome ne is page ke liye microphone band kiya hua hai. Address bar ke ⓘ / 🔒 pe tap karo → Permissions → Microphone → Allow, phir page reload karo."
+          : "Mic shuru nahi ho paaya (koi aawaz nahi pahunchi). Neeche wala tareeka hamesha chalta hai.";
+  $("#mh-kb").textContent = chat ? "⌨️ Keyboard ke 🎤 se bolo, S jawab bolke sunayega" : "⌨️ Keyboard ka 🎤 use karo (hamesha chalta hai)";
+  $("#mh-tip").textContent = chat
+    ? "Keyboard khulega: uske 🎤 pe tap karke bolo, phir ➤ dabao. S apna jawab bol ke sunayega aur phir se keyboard khol dega."
+    : "Keyboard khulega: uske upar wale 🎤 (Gboard mein right side) pe tap karke bolo. Link wale S mein ye laal 🎤 bhi chalega (chats Settings → Backup se le jaa sakte ho).";
+  $("#mh-live").hidden = !fromFile() && reason !== "unsupported";
+  $("#mh-copy").hidden = $("#mh-live").hidden;
+  $("#mh-kb").onclick = () => {
+    dlg.close();
+    if (chat) {
+      voiceMode = true;
+      voiceKb = true;
+      listenForVoice();
+    } else {
+      input.focus();
+      toast("⌨️ Ab keyboard ke 🎤 pe tap karke bolo.");
+    }
+  };
+  $("#mh-live").onclick = () => {
+    dlg.close();
+    window.open(LIVE_URL, "_blank", "noopener");
+  };
+  $("#mh-copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(LIVE_URL);
+      toast("📋 Link copy ho gaya: Chrome mein paste karke kholo.");
+    } catch {
+      toast(LIVE_URL);
+    }
+  };
+  $("#mh-x").onclick = () => dlg.close();
+  if (!dlg.open) dlg.showModal();
+}
+
+// Start speech recognition and make sure it really hears something. On pages Chrome won't give
+// the mic to, recognition can fail without any error, so after a few seconds of silence from the
+// browser S shows the help instead of doing nothing.
+function startListening(r, kind, onFail) {
+  let heardAudio = false;
+  let failed = false;
+  const fail = (reason) => {
+    if (failed || heardAudio || r.byUser) return;
+    failed = true;
+    clearTimeout(watch);
+    try {
+      r.abort();
+    } catch {}
+    onFail();
+    micHelp(kind, reason);
+  };
+  const watch = setTimeout(() => fail("silent"), 3500);
+  r.onaudiostart = () => {
+    heardAudio = true;
+    clearTimeout(watch);
+  };
+  r.addEventListener("error", (e) => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed" || e.error === "audio-capture") fail("blocked");
+  });
+  r.addEventListener("end", () => {
+    clearTimeout(watch);
+    if (!heardAudio && !failed && !r.byUser && kind === "typing") fail("silent");
+  });
+  try {
+    r.start();
+    return true;
+  } catch {
+    fail("silent");
+    return false;
+  }
+}
 
 function stopMic() {
   try {
+    if (recog) recog.byUser = true;
     recog?.stop();
   } catch {}
 }
 micBtn.onclick = () => {
   if (recog) return stopMic();
-  if (!SR) {
-    toast("Voice typing isn't supported in this browser. Use Chrome, or tap the 🎤 on your keyboard.");
-    return;
-  }
+  if (!SR) return micHelp("typing", "unsupported");
   recog = new SR();
   recog.lang = settings.voiceLang;
   recog.interimResults = true;
@@ -1461,26 +1542,20 @@ micBtn.onclick = () => {
     autoGrow();
   };
   recog.onerror = (e) => {
-    if (e.error === "not-allowed" || e.error === "service-not-allowed")
-      toast(fromFile() ? FILE_MIC : "Mic permission is blocked. Allow the microphone for Chrome (Settings → Apps → Chrome → Permissions), or tap the 🎤 on your keyboard.");
-    else if (e.error === "network") toast("Voice typing needs internet.");
-    else if (e.error !== "no-speech" && e.error !== "aborted") toast(`Mic error: ${e.error}`);
+    if (e.error === "network") toast("Voice typing ke liye internet chahiye.");
+    else if (!["no-speech", "aborted", "not-allowed", "service-not-allowed", "audio-capture"].includes(e.error)) toast(`Mic error: ${e.error}`);
   };
-  recog.onend = () => {
+  const off = () => {
     recog = null;
     if (!voiceMode) voiceUI("off");
     micBtn.classList.remove("listening");
     micBtn.setAttribute("aria-label", "Voice typing");
   };
-  try {
-    recog.start();
-    voiceUI("typing");
-    micBtn.classList.add("listening");
-    micBtn.setAttribute("aria-label", "Stop listening");
-  } catch (err) {
-    recog = null;
-    toast("Couldn't start the mic. Tap the 🎤 on your keyboard instead.");
-  }
+  recog.onend = off;
+  voiceUI("typing");
+  micBtn.classList.add("listening");
+  micBtn.setAttribute("aria-label", "Stop listening");
+  startListening(recog, "typing", off);
 };
 
 // =====================================================================
@@ -1573,6 +1648,7 @@ async function send(text) {
     sending = false;
   }
 }
+const MATHY = /(\d\s*[-+*/^=]\s*\d|\b(solve|integra|derivat|differentiat|limit|matri|equation|factori[sz]e|simplif|sin|cos|tan|log|sqrt|graph|plot)\w*|∫|√|dy\/dx|x\^|x\*\*)/i;
 async function sendNow(text) {
   if (navigator.onLine === false) {
     toast("📴 Internet nahi hai. Purani chats, Library aur Study tools offline chalte hain; naya sawaal net aane pe bhejo.");
@@ -1583,6 +1659,8 @@ async function sendNow(text) {
     return;
   }
   stopMic();
+  // Maths question? Start the maths engine download now, while the AI is still reading the question.
+  if (sympyOn() && (mode() === "maths" || MATHY.test(text))) warmUpSympy();
   const files = pendingFiles;
   pendingFiles = [];
   currentQuestion = text;
@@ -1943,6 +2021,8 @@ async function useSympy(code, onText, onStatus, signal) {
   return out;
 }
 
+const searchOpts = (signal) => ({ geminiKey: settings.geminiKey, model: GEMINI_BY_MODE.fast[0], signal, server: settings.geminiProxy || "" });
+
 // Every tool call the AI makes goes through here. `ui` shows progress and collects source links.
 async function runTool(name, args, ui) {
   const { onText, onStatus, signal } = ui;
@@ -1951,11 +2031,11 @@ async function runTool(name, args, ui) {
     const r =
       name === "web_search"
         ? (onStatus(`🌐 Searching: ${String(args?.query || "").slice(0, 60)}…`),
-          await webSearch(args?.query, { geminiKey: settings.geminiKey, model: GEMINI_BY_MODE.fast[0], signal }))
+          await webSearch(args?.query, searchOpts(signal)))
         : (onStatus(`📖 Reading ${String(args?.url || "").replace(/^https?:\/\//, "").slice(0, 50)}…`), await readWebpage(args?.url, signal));
     // Give each source one number for the whole answer, so [1], [2] match the list under it.
     const nums = r.sources.map((src) => ui.addSource(src));
-    let text = r.text.replace(/^\[(\d+)\]/gm, (m, k) => (nums[k - 1] ? `[${nums[k - 1]}]` : m));
+    let text = r.text.replace(/\[(\d+)\]/g, (m, k) => (nums[k - 1] ? `[${nums[k - 1]}]` : m));
     if (nums.length) text += "\n\nSources:\n" + r.sources.map((src, k) => `[${nums[k]}] ${src.title} (${src.url})`).join("\n");
     onStatus("Thinking…");
     return text;
@@ -2113,12 +2193,9 @@ async function askClaude(chat, ui) {
         }
         if (message.stop_reason === "tool_use") {
           messages.push({ role: "assistant", content: message.content });
-          const results = [];
-          for (const block of message.content) {
-            if (block.type !== "tool_use") continue;
-            const out = await runTool(block.name, block.input, { ...ui, onText: show });
-            results.push({ type: "tool_result", tool_use_id: block.id, content: out });
-          }
+          const uses = message.content.filter((b) => b.type === "tool_use");
+          const outs = await Promise.all(uses.map((b) => runTool(b.name, b.input, { ...ui, onText: show })));
+          const results = uses.map((b, i) => ({ type: "tool_result", tool_use_id: b.id, content: outs[i] }));
           messages.push({ role: "user", content: results });
           usedTools = true;
           continue;
@@ -2154,7 +2231,7 @@ const sleep = (ms, signal) =>
     signal?.addEventListener("abort", () => (clearTimeout(t), reject(new DOMException("Stopped", "AbortError"))), { once: true });
   });
 // Test hooks: tests can shorten the waits (window.__sTest = { connectMs, stallMs }).
-const CONNECT_MS = () => globalThis.__sTest?.connectMs || 45000;
+const CONNECT_MS = () => globalThis.__sTest?.connectMs || 25000;
 const STALL_MS = () => globalThis.__sTest?.stallMs || 60000;
 // fetch with a time limit for the server to start answering. The Stop button still works.
 async function netFetch(url, opts, who) {
@@ -2266,6 +2343,8 @@ function geminiContents(chat) {
   });
 }
 
+const GEMINI_THINKING = { fast: "low", normal: "low", writing: "low", study: "low", research: "low", coding: "low" };
+const noThinkingLevel = new Set();
 async function askGemini(chat, ui) {
   const { onText, onStatus, signal } = ui;
   const contents = geminiContents(chat);
@@ -2273,6 +2352,8 @@ async function askGemini(chat, ui) {
   const tools = decl.length
     ? [{ functionDeclarations: decl.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }]
     : undefined;
+  // Less "thinking" time = much faster first words. Hard modes keep the model's own setting.
+  const thinking = GEMINI_THINKING[mode()];
   const request = (model) =>
     netFetch(`${geminiBase()}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
       method: "POST",
@@ -2282,7 +2363,7 @@ async function askGemini(chat, ui) {
         systemInstruction: { parts: [{ text: systemPrompt() }] },
         contents,
         ...(tools ? { tools } : {}),
-        generationConfig: { maxOutputTokens: 32768 },
+        generationConfig: { maxOutputTokens: 32768, ...(thinking && !noThinkingLevel.has(model) ? { thinkingConfig: { thinkingLevel: thinking } } : {}) },
       }),
     }, "Gemini");
 
@@ -2309,6 +2390,27 @@ async function askGemini(chat, ui) {
         break;
       }
       const err = await geminiError(res);
+      if (res.status === 400 && thinking && !noThinkingLevel.has(m) && /thinking/i.test(err.message)) {
+        // This model doesn't take a thinking level: remember that and ask it again without one.
+        noThinkingLevel.add(m);
+        try {
+          res = await request(m);
+        } catch (e) {
+          if (signal.aborted) throw e;
+          res = null;
+        }
+        if (res?.ok) {
+          model = m;
+          break;
+        }
+        if (res) {
+          const e2 = await geminiError(res);
+          firstErr ??= e2;
+          if (model || !retryable(res.status)) throw e2;
+        }
+        res = null;
+        continue;
+      }
       firstErr ??= err;
       if (model || !retryable(res.status)) throw err; // a bad key or request won't work on another model either
       res = null;
@@ -2342,10 +2444,9 @@ async function askGemini(chat, ui) {
       full += t;
       onText(t);
     };
-    for (const call of calls) {
-      const out = await runTool(call.name, call.args, { ...ui, onText: shown });
-      responses.push({ functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response: { output: out } } });
-    }
+    // Several tool calls (e.g. 3 searches) run at the same time instead of one after another.
+    const outs = await Promise.all(calls.map((call) => runTool(call.name, call.args, { ...ui, onText: shown })));
+    calls.forEach((call, i) => responses.push({ functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response: { output: outs[i] } } }));
     contents.push({ role: "user", parts: responses });
   }
   if (!full) {
@@ -2745,7 +2846,7 @@ let voiceMode = false;
 let voiceRecog = null;
 function voiceUI(state) {
   const pill = $("#voice-pill");
-  const txt = { listening: "🎙 Sun raha hoon… bolo", thinking: "🤔 Soch raha hoon…", speaking: "🔊 Bol raha hoon…", typing: "🎙 Mic on: bolo, phir 🎤 dabake roko" }[state];
+  const txt = { listening: "🎙 Sun raha hoon… bolo", thinking: "🤔 Soch raha hoon…", speaking: "🔊 Bol raha hoon…", typing: "🎙 Mic on: bolo, phir 🎤 dabake roko", keyboard: "⌨️ Keyboard ke 🎤 se bolo, phir ➤ · S bolke jawab dega" }[state];
   if (state === "thinking" && !voiceMode) return;
   pill.hidden = !txt;
   pill.dataset.state = state;
@@ -2754,49 +2855,50 @@ function voiceUI(state) {
 }
 function listenForVoice() {
   if (!voiceMode) return;
-  if (!SR) {
-    toast("Is browser mein voice chat nahi chalta. Chrome (Android) ya Safari (iPhone) use karo.");
-    return stopVoiceMode();
+  if (voiceKb) {
+    // Keyboard-mic voice chat: open the keyboard; the user speaks into its 🎤 and taps ➤.
+    voiceUI("keyboard");
+    input.focus();
+    return;
   }
+  if (!SR) return micHelp("chat", "unsupported");
   voiceRecog = new SR();
   voiceRecog.lang = settings.voiceLang;
   voiceRecog.interimResults = true;
   voiceRecog.continuous = false;
   let heard = "";
+  let gaveUp = false;
   voiceRecog.onresult = (e) => {
     heard = [...e.results].map((r) => r[0].transcript).join("");
     input.value = heard;
     autoGrow();
   };
   voiceRecog.onerror = (e) => {
-    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-      toast(fromFile() ? FILE_MIC : "🎙 Mic ki permission band hai. Address bar ke 🔒 / ⓘ pe tap karo → Microphone → Allow, phir page reload karo.");
-      stopVoiceMode();
-    } else if (e.error === "network") {
+    if (e.error === "network") {
       toast("Voice ke liye internet chahiye.");
       stopVoiceMode();
     }
   };
   voiceRecog.onend = () => {
     voiceRecog = null;
-    if (!voiceMode) return;
+    if (!voiceMode || gaveUp) return;
     if (heard.trim()) send(heard);
     else {
       toast("Kuch sunai nahi diya. 🗣 dabake phir se bolo.");
       stopVoiceMode();
     }
   };
-  try {
-    voiceRecog.start();
-    voiceUI("listening");
-  } catch {
-    toast("Mic start nahi ho paaya.");
+  voiceUI("listening");
+  startListening(voiceRecog, "chat", () => {
+    gaveUp = true;
     stopVoiceMode();
-  }
+  });
 }
 function stopVoiceMode() {
   voiceMode = false;
+  voiceKb = false;
   try {
+    if (voiceRecog) voiceRecog.byUser = true;
     voiceRecog?.abort();
   } catch {}
   voiceRecog = null;
@@ -3396,11 +3498,16 @@ $("#run-check").onclick = async () => {
         return n ? `${n} cards bane` : ["❌", "cards nahi aaye"];
       });
     }
-    await step("Web search (Wikipedia / Google)", async () => {
-      const r = await webSearch("Taj Mahal", { geminiKey: settings.geminiKey, model: GEMINI_BY_MODE.fast[0], signal: AbortSignal.timeout(25000) });
+    await step("Web search (Google + Web + Wikipedia)", async () => {
+      const t0 = Date.now();
+      const r = await webSearch("Taj Mahal", searchOpts(AbortSignal.timeout(25000)));
       if (/^Error/.test(r.text)) return ["❌", r.text.slice(7, 120)];
       if (!r.sources.length) return ["⚠", "search chala par koi result nahi aaya"];
-      return `${r.sources.length} sources (${/Wikipedia/.test(r.text) ? "Wikipedia" : "Google"})`;
+      const sec = ((Date.now() - t0) / 1000).toFixed(1);
+      const missing = ["Google", "Wikipedia"].filter((x) => !r.engines.includes(x));
+      const web = r.engines.some((x) => !["Google", "Wikipedia"].includes(x));
+      const msg = `${r.sources.length} sources from ${r.engines.join(" + ")} in ${sec}s`;
+      return missing.length || !web ? ["⚠", `${msg} (${[...missing, ...(web ? [] : ["web results"])].join(", ")} abhi nahi mila)`] : msg;
     });
     await step("Website reader (Links check)", async () => {
       const r = await readWebpage("https://en.wikipedia.org/wiki/Taj_Mahal", AbortSignal.timeout(25000));
@@ -3502,6 +3609,7 @@ function setMode(key, quiet = false) {
   settings.mode = key;
   saveSettings();
   updateModeUI();
+  if (key === "maths" && sympyOn()) warmUpSympy();
   if (!quiet) {
     modeMenu.hidden = true;
     toast(`${MODES[mode()].label} mode · ${activeModel()}` + (key === "research" ? " · web search on" : ""));
@@ -3755,6 +3863,7 @@ addEventListener("online", () => {
 netState();
 
 stars = startStarfield($("#stars"));
+if (mode() === "maths" && sympyOn()) setTimeout(() => warmUpSympy(), 5000); // maths mode: get the engine ready early
 setBusy(false);
 migrateOldChats()
   .catch(console.error)

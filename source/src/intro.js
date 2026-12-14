@@ -1,3 +1,4 @@
+import { introSound } from "./introsound.js";
 // Opening intro: a black hole charges up, bursts, then shows "Project S by Shivanshu Sharma".
 // Resolves when the intro is gone. Tap anywhere to skip.
 export function playIntro() {
@@ -10,6 +11,9 @@ export function playIntro() {
   let raf = 0;
   let done;
   const finished = new Promise((r) => (done = r));
+  const startedAt = performance.now();
+  const sound = reduce ? { stop() {} } : introSound(startedAt, document.getElementById("intro-sound"));
+  if (reduce) document.getElementById("intro-sound")?.remove();
 
   function size() {
     const dpr = Math.min(devicePixelRatio || 1, 2);
@@ -65,6 +69,7 @@ export function playIntro() {
   function finish() {
     timers.forEach(clearTimeout);
     el.classList.add("leaving");
+    sound.stop();
     setTimeout(() => {
       cancelAnimationFrame(raf);
       el.remove();

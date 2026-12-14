@@ -3,7 +3,7 @@ const { execFileSync } = require("child_process");
 const path = require("path");
 const here = __dirname;
 execFileSync(process.execPath, ["build.cjs"], { cwd: path.join(here, ".."), stdio: "inherit" });
-const tests = ["test-core.cjs", "test-study.cjs", "test-pwa.cjs", "test-sync.cjs", "test-check.cjs", "../../backend/test-worker.mjs"];
+const tests = ["test-core.cjs", "test-study.cjs", "test-pwa.cjs", "test-sync.cjs", "test-check.cjs", "test-speed.cjs", "../../backend/test-worker.mjs"];
 let failed = 0;
 for (const t of tests) {
   console.log(`\n=== ${t} ===`);
