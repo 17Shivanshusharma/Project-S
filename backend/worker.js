@@ -54,6 +54,23 @@ function limited(ip, perMinute, now = Date.now()) {
   return 0;
 }
 
+// Results from DuckDuckGo's plain HTML page: [{title, url, snippet}].
+const strip = (t) => t.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+export function parseDuckHtml(html, max = 6) {
+  const out = [];
+  const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]*?)(?=<a[^>]+class="result__a"|$)/g;
+  for (const m of html.matchAll(re)) {
+    let url = m[1].replace(/&amp;/g, "&");
+    const u = new URL(url, "https://duckduckgo.com");
+    if (u.pathname.startsWith("/l/")) url = u.searchParams.get("uddg") || "";
+    if (!/^https?:\/\//.test(url) || /duckduckgo\.com/.test(new URL(url).hostname)) continue;
+    const sn = m[3].match(/class="result__snippet"[^>]*>([\s\S]*?)<\/(a|td|div)>/);
+    out.push({ title: strip(m[2]).slice(0, 200), url, snippet: sn ? strip(sn[1]).slice(0, 300) : "" });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 export default {
   async fetch(request, env, ctx, upstream = fetch) {
     const origin = request.headers.get("Origin") || "";
@@ -61,6 +78,24 @@ export default {
     if (!allowed.includes(origin)) return json(403, { error: { message: "This origin is not allowed to use this server." } });
     const h = cors(origin);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
+
+    // GET /search?q=...: web results (title, link, snippet) for S's web search, fetched here on the
+    // server so the browser doesn't need a reader service. Needs no key.
+    const su = new URL(request.url);
+    if (request.method === "GET" && su.pathname === "/search") {
+      const ip0 = request.headers.get("CF-Connecting-IP") || "unknown";
+      const w0 = limited(ip0, Number(env.PER_MINUTE) || DEFAULT_PER_MINUTE);
+      if (w0) return json(429, { error: { message: `Too many requests. Try again in ${w0} seconds.` } }, { ...h, "Retry-After": String(w0) });
+      const q = (su.searchParams.get("q") || "").slice(0, 300).trim();
+      if (!q) return json(400, { error: { message: "Empty search." } }, h);
+      try {
+        const res = await upstream("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(q), { headers: { "User-Agent": "Mozilla/5.0 (compatible; ProjectS/1.0)", "Accept-Language": "en" } });
+        const results = parseDuckHtml(await res.text());
+        return json(200, { engine: "DuckDuckGo", results }, h);
+      } catch (e) {
+        return json(502, { error: { message: "Search failed: " + (e?.message || e) } }, h);
+      }
+    }
     if (!env.GEMINI_KEY) return json(500, { error: { message: "Server has no GEMINI_KEY secret." } }, h);
 
     const url = new URL(request.url);

@@ -44,5 +44,20 @@ check("rate limit per IP (3/min)", codes.join(",") === "200,200,200,429,429", co
 r = await call(req("/v1beta/models/gemini-3.5-flash-lite:generateContent", { ip: "9.9.9.9" }));
 check("Retry-After header on 429", r.status === 429 && +r.headers.get("Retry-After") > 0);
 
+// Web search endpoint (DuckDuckGo HTML parsed on the server)
+_test.hits.clear();
+const duckHtml = `<div class="result"><h2><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FTaj_Mahal&amp;rut=x">Taj <b>Mahal</b> - Wikipedia</a></h2>
+<a class="result__snippet" href="//duckduckgo.com/l/?uddg=x">The Taj Mahal is an ivory-white marble mausoleum &amp; tomb in Agra.</a></div>
+<div class="result"><h2><a rel="nofollow" class="result__a" href="https://www.britannica.com/topic/Taj-Mahal">Taj Mahal | Britannica</a></h2><a class="result__snippet" href="#">Built by Shah Jahan.</a></div>`;
+let searched = "";
+const fakeDuck = async (url) => ((searched = String(url)), new Response(duckHtml, { status: 200, headers: { "Content-Type": "text/html" } }));
+r = await worker.fetch(req("/search?q=taj%20mahal", { method: "GET", ip: "8.8.8.8" }), { ...env, GEMINI_KEY: "" }, {}, fakeDuck);
+const sj = await r.json();
+check("search endpoint works (even without a Gemini key)", r.status === 200 && sj.results.length === 2, JSON.stringify(sj).slice(0, 120));
+check("search decodes DuckDuckGo links + snippets", sj.results[0]?.url === "https://en.wikipedia.org/wiki/Taj_Mahal" && sj.results[0].title === "Taj Mahal - Wikipedia" && sj.results[0].snippet.includes("& tomb in Agra"));
+check("search asks DuckDuckGo with the query", searched.includes("q=taj%20mahal"));
+r = await worker.fetch(req("/search?q=x", { method: "GET", origin: "https://evil.example", ip: "8.8.8.9" }), env, {}, fakeDuck);
+check("search blocked for other websites", r.status === 403);
+
 console.log(results.join("\n"));
 console.log(`${results.filter((x) => x.startsWith("PASS")).length}/${results.length} passed`);

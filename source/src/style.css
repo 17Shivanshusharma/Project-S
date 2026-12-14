@@ -861,3 +861,8 @@ body.temp-mode #composer { box-shadow: 0 0 0 1px rgba(253, 230, 138, 0.45); }
 .check-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 4px; font-size: 13.5px; }
 .check-list li { padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); overflow-wrap: anywhere; }
 #study.in-panel .lib-head, #study.in-panel .lib-tools, #study.in-panel .streak-card { display: none; }
+
+/* Mic help (shown when the browser won't give S the microphone) */
+#mic-help .mh-actions { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 8px; }
+#mic-help .mh-actions .btn { width: 100%; justify-content: center; text-align: center; }
+#mic-help h2 { margin-top: 4px; }
